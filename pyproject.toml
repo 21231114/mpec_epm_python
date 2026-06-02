@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mpec-epm"
+version = "0.1.0"
+description = "MPEC exact-penalty heuristic for binary LP/MPS instances"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy",
+  "pyscipopt",
+]
+
+[project.scripts]
+mpec-epm = "mpec_epm.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["mpec_epm*"]

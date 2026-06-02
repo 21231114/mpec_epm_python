@@ -1,0 +1,2 @@
+[console_scripts]
+mpec-epm = mpec_epm.cli:main
