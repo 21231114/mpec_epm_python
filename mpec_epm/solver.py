@@ -4,7 +4,7 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 import math
 import time
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 from pyscipopt import Model, quicksum
@@ -135,7 +135,14 @@ class Candidate:
         self.score = float(score)
 
 
-def solve_instance(path: str | Path, config: MpecEpmConfig | None = None) -> MpecEpmResult:
+ProgressCallback = Callable[[dict[str, Any]], None]
+
+
+def solve_instance(
+    path: str | Path,
+    config: MpecEpmConfig | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> MpecEpmResult:
     config = config or MpecEpmConfig()
     start_total = time.perf_counter()
     iterations: list[IterationRecord] = []
@@ -150,6 +157,9 @@ def solve_instance(path: str | Path, config: MpecEpmConfig | None = None) -> Mpe
         start_epm = time.perf_counter()
         x, _ = subproblem.solve_lp(subproblem.min_coeff)
         best = _make_candidate(subproblem, x, rho)
+        cumulative_iter_time = 0.0
+        best_feasible_x: np.ndarray | None = None
+        best_feasible_normalized: float | None = None
 
         for iteration in range(1, config.max_outer_iters + 1):
             iter_start = time.perf_counter()
@@ -161,18 +171,36 @@ def solve_instance(path: str | Path, config: MpecEpmConfig | None = None) -> Mpe
                 best = candidate
 
             elapsed = time.perf_counter() - iter_start
+            cumulative_iter_time += elapsed
+            original_objective = subproblem.original_objective(x)
+            normalized_objective = subproblem.normalized_min_objective(x)
             iterations.append(
                 IterationRecord(
                     iteration=iteration,
                     elapsed_sec=elapsed,
                     rho=rho,
                     dist=candidate.dist,
-                    original_objective=subproblem.original_objective(x),
-                    normalized_min_objective=subproblem.normalized_min_objective(x),
+                    original_objective=original_objective,
+                    normalized_min_objective=normalized_objective,
                     score=candidate.score,
                     fractionality=candidate.frac,
                 )
             )
+
+            rounded = np.rint(x).clip(0.0, 1.0)
+            if candidate.frac <= config.integrality_tol and _check_solution(path, rounded, config):
+                rounded_normalized = subproblem.normalized_min_objective(rounded)
+                if _objective_better(rounded_normalized, best_feasible_normalized):
+                    best_feasible_x = rounded
+                    best_feasible_normalized = rounded_normalized
+                    _emit_feasible_progress(
+                        progress_callback,
+                        source="direct",
+                        iteration=iteration,
+                        objective_value=subproblem.original_objective(rounded),
+                        normalized_min_objective=rounded_normalized,
+                        cumulative_iter_time_sec=cumulative_iter_time,
+                    )
 
             if iteration % config.rho_update_every == 0:
                 rho *= config.rho_scale
@@ -187,8 +215,23 @@ def solve_instance(path: str | Path, config: MpecEpmConfig | None = None) -> Mpe
 
         if repair["x"] is not None:
             z = repair["x"]
-            objective = subproblem.original_objective(z)
-            normalized = subproblem.normalized_min_objective(z)
+            repair_normalized = subproblem.normalized_min_objective(z)
+            if _objective_better(repair_normalized, best_feasible_normalized):
+                best_feasible_x = z
+                best_feasible_normalized = repair_normalized
+                source = "direct" if repair["status"] == "rounded_feasible" else "repair"
+                _emit_feasible_progress(
+                    progress_callback,
+                    source=source,
+                    iteration=len(iterations),
+                    objective_value=subproblem.original_objective(z),
+                    normalized_min_objective=repair_normalized,
+                    cumulative_iter_time_sec=cumulative_iter_time,
+                )
+
+        if best_feasible_x is not None:
+            objective = subproblem.original_objective(best_feasible_x)
+            normalized = best_feasible_normalized
             status = "feasible"
             feasible = True
         else:
@@ -296,6 +339,32 @@ def _candidate_better(new: Candidate, old: Candidate) -> bool:
     if abs(new.score - old.score) <= 1e-9 and new.dist < old.dist:
         return True
     return False
+
+
+def _objective_better(new_normalized: float, old_normalized: float | None) -> bool:
+    return old_normalized is None or new_normalized < old_normalized - 1e-9
+
+
+def _emit_feasible_progress(
+    progress_callback: ProgressCallback | None,
+    *,
+    source: str,
+    iteration: int,
+    objective_value: float,
+    normalized_min_objective: float,
+    cumulative_iter_time_sec: float,
+) -> None:
+    if progress_callback is None:
+        return
+    progress_callback(
+        {
+            "source": source,
+            "iteration": iteration,
+            "objective_value": objective_value,
+            "normalized_min_objective": normalized_min_objective,
+            "cumulative_iter_time_sec": cumulative_iter_time_sec,
+        }
+    )
 
 
 def _update_y(x: np.ndarray) -> np.ndarray:

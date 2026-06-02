@@ -33,7 +33,7 @@ def run_dataset(
             continue
 
         print(f"SOLVE {instance}", flush=True)
-        result = solve_instance(instance, config)
+        result = solve_instance(instance, config, progress_callback=_make_progress_printer(instance.name))
         _write_json(result_path, result.to_json_dict())
         with summary_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(_summary_row(result), ensure_ascii=False) + "\n")
@@ -77,6 +77,19 @@ def _write_json(path: Path, data: dict) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
+
+
+def _make_progress_printer(instance_name: str):
+    def print_progress(event: dict) -> None:
+        obj = event["objective_value"]
+        elapsed = event["cumulative_iter_time_sec"]
+        print(
+            f"BETTER_FEASIBLE {instance_name}: source={event['source']}, "
+            f"iter={event['iteration']}, obj={obj:.12g}, iter_time_sum={elapsed:.3f}s",
+            flush=True,
+        )
+
+    return print_progress
 
 
 def _summary_row(result: MpecEpmResult) -> dict:
